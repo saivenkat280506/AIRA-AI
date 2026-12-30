@@ -4,7 +4,7 @@ import {
   buildGenericSuggestion,
   buildMemorySuggestion,
 } from "./demo-fallback";
-import { confidenceFromCandidates } from "./scoring";
+import { selectProvenCandidate } from "./scoring";
 import type { AgentSuggestion, Incident, RankedCandidate } from "./types";
 
 /**
@@ -21,6 +21,10 @@ export interface GenerateInput {
   incident: Incident;
   candidates: RankedCandidate[];
   useMemory: boolean;
+  /** Which backend produced the candidates' similarity scores. */
+  memoryBackend: "hindsight" | "fallback";
+  /** True when recall itself failed, i.e. an empty list does not mean "no match". */
+  recallFailed?: boolean;
 }
 
 export interface GenerateOutput {
@@ -68,6 +72,15 @@ No past incidents are available. Do NOT reference, invent or imply any past inci
 Return the JSON now.`;
   }
 
+  if (input.recallFailed) {
+    return `${current}
+
+MEMORY COULD NOT BE READ FOR THIS RUN (recall failed), so it is unknown whether similar incidents exist.
+Say plainly that memory was unavailable, do NOT claim that no history exists, give careful generic triage steps, and keep confidence low (<= 0.35).
+
+Return the JSON now.`;
+  }
+
   if (candidates.length === 0) {
     return `${current}
 
@@ -77,11 +90,22 @@ Say plainly that no matching history was found, give careful generic triage step
 Return the JSON now.`;
   }
 
+  const proven = selectProvenCandidate(candidates);
+  const similarity =
+    input.memoryBackend === "hindsight" ? "semantic similarity" : "word overlap";
+  const grounding = proven
+    ? `- Ground the resolution steps in candidate #${proven.rank}, the highest-ranked candidate with a SUCCESSFUL recorded fix: adapt its resolution steps to the current incident.${
+        proven.rank > 1
+          ? `\n- State in the reasoning why the candidates ranked above #${proven.rank} were not used (failed, unknown outcome, or no recorded steps).`
+          : ""
+      }`
+    : `- NONE of these candidates has a successful fix with recorded steps. Say so plainly. Do NOT present any of their steps as proven or recommended; give careful generic triage and keep confidence low (<= 0.35).`;
+
   const ranked = candidates
     .map((c) => {
       const e = c.experience;
       const lines = [
-        `#${c.rank} score=${c.score.toFixed(2)} | semantic=${c.semanticScore.toFixed(2)} | success=${c.successRate.toFixed(2)} (own outcome ${e.success === true ? "SUCCESS" : e.success === false ? "FAILURE" : "UNKNOWN"}, resolution-approach group ${c.successes}/${c.attempts}) | signature="${e.errorSignature ?? "unknown"}" | recency=${c.recencyScore.toFixed(2)} | occurred=${formatDate(e.occurredAt)} (${Math.round(c.ageDays)}d ago) | service=${e.service} | time-to-resolve=${e.timeToResolve ?? "unknown"}`,
+        `#${c.rank} score=${c.score.toFixed(2)} | similarity=${c.semanticScore.toFixed(2)} | success=${c.successRate.toFixed(2)} (own outcome ${e.success === true ? "SUCCESS" : e.success === false ? "FAILURE" : "UNKNOWN"}, resolution-approach group ${c.successes}/${c.attempts}) | signature="${e.errorSignature ?? "unknown"}" | recency=${c.recencyScore.toFixed(2)} | occurred=${formatDate(e.occurredAt)} (${Math.round(c.ageDays)}d ago) | service=${e.service} | time-to-resolve=${e.timeToResolve ?? "unknown"}`,
         `   root cause: ${e.rootCause ?? "unknown"}`,
         `   resolution steps: ${(e.resolutionSteps ?? ["not recorded"]).join(" ; ")}`,
       ];
@@ -91,15 +115,14 @@ Return the JSON now.`;
 
   return `${current}
 
-RANKED PAST INCIDENTS FROM HINDSIGHT LONG-TERM MEMORY
-(retrieved by recall(), scored by the application with 0.55*semantic + 0.30*success-rate + 0.15*recency — the order below is final, do NOT re-rank and do NOT invent other incidents):
+RANKED PAST INCIDENTS FROM LONG-TERM MEMORY
+(retrieved by recall(), scored by the application with 0.55*similarity (${similarity}) + 0.30*success-rate + 0.15*recency — the order below is final, do NOT re-rank and do NOT invent other incidents):
 
 ${ranked}
 
 Instructions:
-- Ground the resolution steps primarily in the HIGHEST-RANKED candidate whose outcome is SUCCESS: adapt its proven resolution steps to the current incident.
-- If the #1 candidate's outcome is FAILURE, state that in the reasoning and ground the steps in the highest-ranked SUCCESSFUL candidate instead; explicitly warn against the failed approach.
-- The reasoning MUST cite candidates by number, date and service, and mention the ranking components that made the difference (semantic / success rate / recency).
+${grounding}
+- The reasoning MUST cite candidates by number, date and service, and mention the ranking components that made the difference (similarity / success rate / recency).
 - If the list contains any FAILURE candidate (own outcome FAILURE), the reasoning MUST also name at least one of them by #, date and service and warn explicitly against repeating its approach (e.g. restart-only failed on that date).
 
 Return the JSON now.`;
@@ -188,8 +211,9 @@ async function callGroq(input: GenerateInput): Promise<AgentSuggestion> {
 /**
  * Calibration guards applied to every suggestion before it ships.
  *   - without memory: never confidently claim more than 0.4
- *   - with memory: no near-certainty (0.88+) unless some recalled resolution is
- *     fresh (≤ 3 days old) — stale evidence cannot justify certainty, and a
+ *   - with memory but nothing proven recalled: the same 0.4 cap
+ *   - with memory: no near-certainty (0.88+) unless some recalled successful fix
+ *     is fresh (≤ 3 days old) — stale evidence cannot justify certainty, and a
  *     same-day prior resolution of this exact incident legitimately can.
  */
 function calibrate(
@@ -197,13 +221,14 @@ function calibrate(
   useMemory: boolean,
   candidates: RankedCandidate[],
 ): void {
-  if (!useMemory && suggestion.confidence > 0.4) suggestion.confidence = 0.4;
-  if (useMemory && candidates.length > 0) {
-    const freshest = Math.min(...candidates.map((c) => c.ageDays));
-    if (freshest > 3 && suggestion.confidence > 0.88) {
-      suggestion.confidence = 0.88;
-    }
+  if (!useMemory || !selectProvenCandidate(candidates)) {
+    suggestion.confidence = Math.min(suggestion.confidence, 0.4);
+    return;
   }
+  const freshest = Math.min(
+    ...candidates.filter((c) => c.experience.success === true).map((c) => c.ageDays),
+  );
+  if (freshest > 3) suggestion.confidence = Math.min(suggestion.confidence, 0.88);
 }
 
 /**
@@ -218,7 +243,7 @@ export async function generateSuggestion(
 
   const localFallback = () =>
     useMemory
-      ? buildMemorySuggestion(incident, candidates)
+      ? buildMemorySuggestion(input)
       : buildGenericSuggestion(incident);
 
   if (!env.groqConfigured) {
@@ -245,10 +270,6 @@ export async function generateSuggestion(
     const message = err instanceof Error ? err.message : String(err);
     console.error("[groq] call failed, using local fallback:", message);
     const fallback = localFallback();
-    // If the LLM failed on the memory path, keep confidence tied to real scores.
-    if (useMemory && candidates.length > 0) {
-      fallback.confidence = confidenceFromCandidates(candidates, true);
-    }
     calibrate(fallback, useMemory, candidates);
     return {
       suggestion: fallback,

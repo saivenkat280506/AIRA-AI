@@ -1,5 +1,4 @@
-import { promises as fs } from "node:fs";
-import path from "node:path";
+import { getDb, transaction } from "./db";
 import { buildSeedRecords } from "./records";
 import type { RetainRecord } from "./hindsight";
 import type { RecalledFact } from "./types";
@@ -7,33 +6,22 @@ import type { RecalledFact } from "./types";
 /**
  * Local fallback memory backend.
  *
- * Implements the same retain()/recall() contract as the Hindsight backend so the
- * demo never hangs on a blank screen when Hindsight is slow, rate-limited or not
- * configured (reliability requirement). It runs the exact same seed corpus, so
- * the with/without-memory comparison behaves identically offline.
+ * Implements the same retain()/recall() contract as the Hindsight backend so
+ * the app works without a Hindsight key. Records live in the local SQLite
+ * database (see db.ts), seeded once with the corpus from seed-data.ts.
  *
- * Storage: .data/fallback-memory.json (auto-seeded with lib/seed-data.ts).
+ * Recall here is plain word overlap, NOT semantic search: it cannot match
+ * synonyms or paraphrases the way Hindsight's embeddings can.
  */
 
-const DATA_DIR = path.join(process.cwd(), ".data");
-const STORE_PATH = path.join(DATA_DIR, "fallback-memory.json");
+/**
+ * Records sharing fewer than this fraction of the query's words are not recalled.
+ * Measured against the seed corpus: unrelated incidents score up to 0.25, related
+ * ones 0.33 and up. Long log dumps dilute the overlap and may still miss.
+ */
+export const MIN_WORD_OVERLAP = 0.3;
 
-interface StoredRecord {
-  recordId: string;
-  content: string;
-  context?: string;
-  metadata: Record<string, string>;
-  timestamp: string;
-}
-
-interface FallbackStore {
-  seeded: boolean;
-  records: StoredRecord[];
-}
-
-const runtime = globalThis as typeof globalThis & {
-  __airaFallbackMemory?: FallbackStore;
-};
+const SEEDED_KEY = "fallback_memory_seeded";
 
 const STOPWORDS = new Set([
   "a", "an", "the", "to", "of", "in", "on", "for", "and", "or", "is", "are",
@@ -42,130 +30,124 @@ const STOPWORDS = new Set([
   "we", "our", "their", "its", "into", "than", "then", "but", "if",
 ]);
 
-function tokenize(text: string): string[] {
-  return text
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .split(/\s+/)
-    .filter((t) => t.length > 1 && !STOPWORDS.has(t));
+function uniqueWords(text: string): Set<string> {
+  return new Set(
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .split(/\s+/)
+      .filter((t) => t.length > 1 && !STOPWORDS.has(t)),
+  );
 }
 
-/** Serialize writes so concurrent API calls cannot clobber each other. */
-let writeQueue: Promise<unknown> = Promise.resolve();
-function enqueue<T>(fn: () => Promise<T>): Promise<T> {
-  const next = writeQueue.then(fn, fn);
-  writeQueue = next.catch(() => undefined);
-  return next;
+/**
+ * Words of the record template itself (see records.ts). They appear in every
+ * record, so matching them says nothing about the incident.
+ */
+const TEMPLATE_WORDS = uniqueWords(
+  "Past production incident resolved by the SRE team. Production incident experience retained " +
+    "by the Adaptive Incident Response Agent. Record ID Service Severity Error signature Agent " +
+    "suggestion given Root cause Resolution approach steps Time to resolve Outcome Occurred at",
+);
+
+/**
+ * Word overlap in 0..1: the share of the query's distinct words that also
+ * appear in the document. Repeating a word on either side changes nothing.
+ * Template words are ignored unless the query consists only of them (the
+ * Memory page's "show me everything" query).
+ */
+export function wordOverlap(query: string, document: string): number {
+  const allWords = uniqueWords(query);
+  const specific = allWords.difference(TEMPLATE_WORDS);
+  const queryWords = specific.size > 0 ? specific : allWords;
+  if (queryWords.size === 0) return 0;
+  const documentWords = uniqueWords(document);
+  let matched = 0;
+  for (const word of queryWords) if (documentWords.has(word)) matched += 1;
+  return matched / queryWords.size;
 }
 
-async function loadStore(): Promise<FallbackStore> {
-  try {
-    const raw = await fs.readFile(STORE_PATH, "utf8");
-    const parsed = JSON.parse(raw) as FallbackStore;
-    if (Array.isArray(parsed.records)) {
-      runtime.__airaFallbackMemory = parsed;
-      return parsed;
-    }
-  } catch {
-    /* first run or corrupt file — fall through to seed */
+function isSeeded(): boolean {
+  return getDb().prepare("SELECT 1 FROM app_meta WHERE key = ?").get(SEEDED_KEY) !== undefined;
+}
+
+function insertRecords(records: RetainRecord[]): void {
+  const upsert = getDb().prepare(`
+    INSERT INTO memory_records (record_id, content, context, metadata, retained_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT (record_id) DO UPDATE SET
+      content = excluded.content, context = excluded.context,
+      metadata = excluded.metadata, retained_at = excluded.retained_at
+  `);
+  for (const r of records) {
+    upsert.run(r.recordId, r.content, r.context ?? null, JSON.stringify(r.metadata), r.timestamp);
   }
-  if (runtime.__airaFallbackMemory) return runtime.__airaFallbackMemory;
-  return seedStore();
 }
 
-async function seedStore(): Promise<FallbackStore> {
-  const store: FallbackStore = { seeded: true, records: buildSeedRecords() };
-  runtime.__airaFallbackMemory = store;
-  try {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    await fs.writeFile(STORE_PATH, JSON.stringify(store, null, 2), "utf8");
-  } catch {
-    // Vercel's project directory is read-only; keep the seeded runtime copy.
-  }
-  return store;
+function ensureSeeded(): void {
+  if (isSeeded()) return;
+  transaction((db) => {
+    if (isSeeded()) return; // another process seeded while we waited for the lock
+    insertRecords(buildSeedRecords());
+    db.prepare("INSERT INTO app_meta (key, value) VALUES (?, ?)").run(
+      SEEDED_KEY,
+      new Date().toISOString(),
+    );
+  });
 }
 
 /** Append records (used by feedback + the seed script). */
 export async function fallbackRetain(records: RetainRecord[]): Promise<void> {
-  await enqueue(async () => {
-    const store = await loadStore();
-    for (const r of records) {
-      const existing = store.records.findIndex((x) => x.recordId === r.recordId);
-      if (existing >= 0) store.records[existing] = r;
-      else store.records.push(r);
-    }
-    runtime.__airaFallbackMemory = store;
-    try {
-      await fs.mkdir(DATA_DIR, { recursive: true });
-      await fs.writeFile(STORE_PATH, JSON.stringify(store, null, 2), "utf8");
-    } catch {
-      // Vercel's project directory is read-only; keep the runtime copy.
-    }
-  });
+  ensureSeeded();
+  transaction(() => insertRecords(records));
 }
 
-/**
- * Recall: token-overlap similarity in 0..1, mirroring Hindsight's semantic arm.
- * Only records with meaningful overlap are returned (mirrors a relevance floor).
- */
+/** Recall records by word overlap, best first, above the MIN_WORD_OVERLAP floor. */
 export async function fallbackRecall(
   query: string,
   options: { maxTokens?: number; limit?: number } = {},
 ): Promise<RecalledFact[]> {
-  const store = await loadStore();
-  const qTokens = tokenize(query);
-  const qSet = new Set(qTokens);
+  ensureSeeded();
+  const rows = getDb()
+    .prepare("SELECT record_id, content, context, metadata, retained_at FROM memory_records")
+    .all() as {
+    record_id: string;
+    content: string;
+    context: string | null;
+    metadata: string;
+    retained_at: string;
+  }[];
 
-  const scored = store.records.map((record) => {
-    const dTokens = tokenize(record.content);
-    const dSet = new Set(dTokens);
-    let matched = 0;
-    for (const t of qSet) if (dSet.has(t)) matched += 1;
-    const similarity = qTokens.length === 0 ? 0 : matched / qTokens.length;
-    return { record, similarity };
-  });
-
-  return scored
-    .filter((s) => s.similarity >= 0.25)
+  return rows
+    .map((row) => ({ row, similarity: wordOverlap(query, row.content) }))
+    .filter((s) => s.similarity >= MIN_WORD_OVERLAP)
     .sort((a, b) => b.similarity - a.similarity)
     .slice(0, options.limit ?? 8)
-    .map(({ record, similarity }) => ({
-      factId: `${record.recordId}:fact-0`,
-      text: record.content,
+    .map(({ row, similarity }) => ({
+      factId: `${row.record_id}:fact-0`,
+      text: row.content,
       similarity,
-      metadata: record.metadata,
-      context: record.context,
-      mentionedAt: record.timestamp,
+      metadata: JSON.parse(row.metadata) as Record<string, string>,
+      context: row.context ?? undefined,
+      mentionedAt: row.retained_at,
     }));
 }
 
 /** Number of records currently stored (for memory-view stats). */
 export async function fallbackCount(): Promise<number> {
-  try {
-    const store = await loadStore();
-    return store.records.length;
-  } catch {
-    return 0;
-  }
+  ensureSeeded();
+  const row = getDb().prepare("SELECT count(*) AS n FROM memory_records").get();
+  return Number(row?.n ?? 0);
 }
 
 export async function fallbackIsSeeded(): Promise<boolean> {
-  try {
-    const store = await loadStore();
-    return store.seeded;
-  } catch {
-    return false;
-  }
+  return isSeeded();
 }
 
-/** Reset the local store (used by the seed script with --force). */
+/** Empty the local memory; it reseeds on next use (seed script --force / --reset). */
 export async function fallbackReset(): Promise<void> {
-  await enqueue(async () => {
-    runtime.__airaFallbackMemory = undefined;
-    try {
-      await fs.unlink(STORE_PATH);
-    } catch {
-      /* already gone */
-    }
+  transaction((db) => {
+    db.exec("DELETE FROM memory_records");
+    db.prepare("DELETE FROM app_meta WHERE key = ?").run(SEEDED_KEY);
   });
 }

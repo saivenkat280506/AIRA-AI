@@ -6,7 +6,8 @@ import type { MemoryExperience, RankedCandidate } from "./types";
  * The LLM never ranks anything — Groq receives the output of this module,
  * already sorted, and only phrases the final suggestion.
  *
- *   score = 0.55 * semantic   (similarity returned by Hindsight recall)
+ *   score = 0.55 * semantic   (similarity from the memory backend: Hindsight's
+ *                              semantic score, or local word overlap)
  *         + 0.30 * success    (outcome-aware: own outcome + approach aggregate)
  *         + 0.15 * recency    (mild decay — old incidents are NOT excluded)
  *
@@ -128,13 +129,24 @@ export function rankCandidates(inputs: RankInput[]): RankedCandidate[] {
   return ranked;
 }
 
-/** Confidence heuristic used by the local LLM fallback (and sanity-checked against Groq). */
-export function confidenceFromCandidates(
+/**
+ * The one candidate a suggestion may present as a proven fix: the highest
+ * ranked record whose own outcome was a success AND that recorded the steps.
+ * Failed, unknown-outcome and step-less records never qualify, even when they
+ * rank first or are the only match. Null means there is nothing proven.
+ */
+export function selectProvenCandidate(
   candidates: RankedCandidate[],
-  usedMemory: boolean,
-): number {
-  if (!usedMemory || candidates.length === 0) return 0.22;
-  const top = candidates[0];
-  const raw = 0.2 + 0.5 * top.score + 0.3 * top.successRate;
+): RankedCandidate | null {
+  return (
+    candidates.find(
+      (c) => c.experience.success === true && (c.experience.resolutionSteps?.length ?? 0) > 0,
+    ) ?? null
+  );
+}
+
+/** Confidence for a suggestion grounded in this proven candidate. */
+export function confidenceFromCandidate(proven: RankedCandidate): number {
+  const raw = 0.2 + 0.5 * proven.score + 0.3 * proven.successRate;
   return Math.round(Math.min(0.95, Math.max(0.05, raw)) * 100) / 100;
 }

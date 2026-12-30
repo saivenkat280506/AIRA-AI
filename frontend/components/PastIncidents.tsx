@@ -18,17 +18,33 @@ function fmtDate(iso?: string): string {
  */
 export function PastIncidents({
   candidates,
+  chosenRecordId,
   memoryDisabled = false,
+  memoryFailed = false,
 }: {
   candidates: RankedCandidate[];
+  /** The record the suggested steps came from; absent when none was proven. */
+  chosenRecordId?: string;
   memoryDisabled?: boolean;
+  /** Recall was attempted but the backend failed. */
+  memoryFailed?: boolean;
 }) {
+  if (memoryFailed) {
+    return (
+      <EmptyState
+        icon={CircleAlert}
+        title="Memory unavailable"
+        description="recall() failed, so it is unknown whether similar past incidents exist — the answer is generic guidance only."
+      />
+    );
+  }
+
   if (memoryDisabled) {
     return (
       <EmptyState
         icon={CircleSlash}
         title="Memory skipped"
-        description="With memory off, recall() never runs and no past incidents are retrieved — the model answers from general knowledge only."
+        description="With memory off, recall() never runs and no past incidents are retrieved — the answer is generic guidance only."
       />
     );
   }
@@ -38,7 +54,7 @@ export function PastIncidents({
       <EmptyState
         icon={Brain}
         title="No similar past incidents"
-        description="Recall returned nothing strongly matching this error signature yet. Submit feedback after resolving it and the next similar report will draw from it."
+        description="Recall returned nothing strongly matching this error signature yet. Submit feedback after resolving it so the next similar report can recall this incident and its outcome."
       />
     );
   }
@@ -95,7 +111,7 @@ export function PastIncidents({
                       unknown outcome
                     </Badge>
                   )}
-                  {isTop ? (
+                  {e.recordId === chosenRecordId ? (
                     <Badge className="bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-500/40">
                       chosen
                     </Badge>

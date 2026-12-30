@@ -1,6 +1,7 @@
 "use client";
 
 import { AlertTriangle, ArrowDown, ArrowRight, ArrowUp, Minus, RefreshCw, Sparkles } from "lucide-react";
+import { memoryName, useBackendStatus } from "@/components/BackendStatus";
 import { CountUp } from "@/components/CountUp";
 import { cn } from "@/lib/utils";
 import type { RankedCandidate } from "@backend/types";
@@ -44,8 +45,6 @@ export interface RankingShift {
 }
 
 export interface RankingShiftInput {
-  /** Error signature of the incident (fallback anchor lookup). */
-  incidentSignature?: string;
   /** recordId of the retained experience: `live-<incidentId>`. */
   liveRecordId: string;
   /** recordId of the candidate whose steps were suggested (from the incident). */
@@ -54,24 +53,18 @@ export interface RankingShiftInput {
 
 /**
  * Pure diff between the pre-feedback ranking and the fresh one.
- * Anchor = the candidate whose steps were suggested and rated (chosenRecordId),
- * falling back to the first same-signature candidate, then to the previous #1.
+ * Anchor = the candidate whose steps were suggested and rated (chosenRecordId).
+ * Null when no candidate was: then the user rated generic triage, not a fix.
  */
 export function computeRankingShift(
   before: RankedCandidate[],
   after: RankedCandidate[],
   input: RankingShiftInput,
 ): RankingShift | null {
-  if (before.length === 0) return null;
-
-  const anchor =
-    (input.chosenRecordId
-      ? before.find((c) => c.experience.recordId === input.chosenRecordId)
-      : undefined) ??
-    (input.incidentSignature
-      ? before.find((c) => c.experience.errorSignature === input.incidentSignature)
-      : undefined) ??
-    before[0];
+  const anchor = input.chosenRecordId
+    ? before.find((c) => c.experience.recordId === input.chosenRecordId)
+    : undefined;
+  if (!anchor) return null;
   const beforeRank = anchor.rank;
   const anchorAfter = after.find(
     (c) => c.experience.recordId === anchor.experience.recordId,
@@ -143,6 +136,7 @@ export function RankingShiftPanel({
 }: {
   status: RankingShiftStatus;
 }) {
+  const backendStatus = useBackendStatus();
   if (status.kind === "loading") {
     return (
       <div className="animate-in fade-in-0 slide-in-from-bottom-2 duration-500 rounded-lg border border-border/70 bg-muted/20 p-4">
@@ -151,7 +145,7 @@ export function RankingShiftPanel({
           <div className="space-y-1">
             <p className="text-sm font-medium">Recomputing the ranking…</p>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              Your feedback is already retained in Hindsight. Re-running recall() for this
+              Your feedback is already retained in {memoryName(backendStatus)}. Re-running recall() for this
               error signature to show what moved.
             </p>
           </div>

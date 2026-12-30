@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { LoaderCircle, Sparkles } from "lucide-react";
+import { memoryName, useBackendStatus } from "@/components/BackendStatus";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -47,6 +48,7 @@ const DEMO = {
 
 export function IncidentForm() {
   const router = useRouter();
+  const status = useBackendStatus();
   const [service, setService] = useState("");
   const [error, setError] = useState("");
   const [severity, setSeverity] = useState<Severity>("high");
@@ -59,7 +61,7 @@ export function IncidentForm() {
     setError(DEMO.error);
     toast({
       title: "Demo incident prefilled",
-      description: "Submit it to see the ranked Hindsight recall in action.",
+      description: `Submit it to see ranked recall from ${memoryName(status)} in action.`,
     });
   }
 

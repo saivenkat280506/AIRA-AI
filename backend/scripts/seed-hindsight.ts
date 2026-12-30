@@ -6,8 +6,8 @@
  *   npm run seed -- --backend=hindsight
  *   npm run seed -- --backend=fallback
  *   npm run seed -- --force          → reset local store / re-retain into Hindsight
- *   npm run seed -- --reset          → delete the Hindsight bank, clear the local
- *                                      incident store (counter → 0), reseed 15 fresh
+ *   npm run seed -- --reset          → empty the active memory backend, clear the local
+ *                                      incident log (counter → 0), reseed 15 fresh
  *
  * Seeds 15 synthetic past incidents, including 3 near-duplicate
  * "Redis connection timeout" variants with different resolutions and stored
@@ -72,6 +72,8 @@ async function main(): Promise<void> {
   const { getMemoryBackend, markHindsightSeeded } = await import("../lib/memory");
   const { buildSeedRecords } = await import("../lib/records");
   const { fallbackCount, fallbackReset } = await import("../lib/fallback-memory");
+  const { clearIncidents } = await import("../lib/incident-store");
+  const { databasePath } = await import("../lib/db");
 
   const backend = getMemoryBackend();
   console.log(`\nAIRA seed script`);
@@ -84,13 +86,11 @@ async function main(): Promise<void> {
   }
   console.log("");
 
-  // ── Hindsight: optional full wipe of the bank before seeding.
-  //    Also clears the local incident store so the demo starts with
+  // ── Optional full wipe before seeding (Hindsight bank here, local memory below).
+  //    Also clears the local incident log so the demo starts with
   //    "learned today" at 0 and an empty Recent-incidents list.
   if (reset) {
-    if (backend.name !== "hindsight") {
-      console.log("--reset only applies to the Hindsight backend; skipping.\n");
-    } else {
+    if (backend.name === "hindsight") {
       const { getHindsightClient } = await import("../lib/hindsight");
       try {
         await getHindsightClient().deleteBank(process.env.HINDSIGHT_BANK_ID || "sre-incidents");
@@ -99,20 +99,16 @@ async function main(): Promise<void> {
         console.log(`  Bank delete skipped: ${err instanceof Error ? err.message : err}\n`);
       }
     }
-    try {
-      await fs.rm(path.join(process.cwd(), ".data", "incidents.json"), { force: true });
-      console.log("  Cleared local incident store — learned-today counter back to 0.\n");
-    } catch {
-      /* no store yet — fine */
-    }
+    await clearIncidents();
+    console.log("  Cleared local incident log — learned-today counter back to 0.\n");
   }
 
   // ── Local fallback: the store auto-seeds from lib/seed-data.ts on first read.
   if (backend.name === "fallback") {
-    if (force) await fallbackReset();
+    if (force || reset) await fallbackReset();
     const count = await fallbackCount(); // triggers auto-seed when empty
     console.log(`✔ Local fallback store ready with ${count} incident records.`);
-    console.log(`  (stored at .data/fallback-memory.json)\n`);
+    console.log(`  (stored at ${databasePath()})\n`);
     return;
   }
 

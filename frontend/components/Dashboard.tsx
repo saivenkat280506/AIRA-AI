@@ -12,6 +12,7 @@ import {
   Sparkles,
   ThumbsUp,
 } from "lucide-react";
+import { memoryName, useBackendStatus } from "@/components/BackendStatus";
 import { CountUp } from "@/components/CountUp";
 import { IncidentForm } from "@/components/IncidentForm";
 import { EmptyState } from "@/components/EmptyState";
@@ -29,6 +30,7 @@ export function Dashboard() {
   const [memory, setMemory] = useState<MemoryOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { count: learnedToday } = useLearnedToday();
+  const status = useBackendStatus();
 
   useEffect(() => {
     let cancelled = false;
@@ -58,9 +60,9 @@ export function Dashboard() {
           Fix incidents with memory.
         </h1>
         <p className="max-w-2xl text-sm leading-relaxed text-muted-foreground">
-          Report a production incident. AIRA recalls similar past incidents from Hindsight,
-          ranks them by similarity, historical success rate and recency — then suggests the
-          fix your team already proved. Feedback makes the next answer sharper.
+          Report a production incident. AIRA recalls similar past incidents from{" "}
+          {memoryName(status)}, ranks them by similarity, historical success rate and recency —
+          then suggests the best recorded fix, if there is one. Feedback makes the next answer sharper.
         </p>
       </div>
 
@@ -72,7 +74,7 @@ export function Dashboard() {
           value={memory ? (memory.retainedTotal ?? "—") : null}
           hint={
             memory
-              ? `${memory.experiences.length} incident records · ${memory.backends.memory === "hindsight" ? "Hindsight" : "local"}`
+              ? `${memory.experiences.length} incident records · ${memoryName(memory.backends)}`
               : undefined
           }
         />

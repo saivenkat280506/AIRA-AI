@@ -24,13 +24,13 @@ export function buildBackendStatus(
     memoryDetail:
       memory.name === "hindsight"
         ? memory.detail
-        : env.hindsightConfigured
-          ? `${memory.detail} (forced via MEMORY_BACKEND)`
+        : env.hindsightApiKey
+          ? `${memory.detail} · forced by configuration`
           : `${memory.detail} · Hindsight key not configured`,
     llmDetail:
       llmProvider === "groq"
         ? `Groq · ${env.groqModel}`
-        : env.groqConfigured
+        : env.groqApiKey
           ? "Local fallback generator"
           : "Local fallback generator (no GROQ_API_KEY)",
     degraded: opts.degraded ?? false,

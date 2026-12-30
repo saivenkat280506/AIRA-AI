@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { memoryName } from "@/components/BackendStatus";
 import { EmptyState } from "@/components/EmptyState";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SeverityBadge } from "@/components/SeverityBadge";
@@ -105,7 +106,7 @@ export function MemoryPage() {
       icon: Database,
       label: "Memory units",
       value: memory.retainedTotal ?? "—",
-      hint: `${memory.experiences.length} incident records · ${memory.backends.memory === "hindsight" ? "Hindsight" : "local"}`,
+      hint: `${memory.experiences.length} incident records · ${memoryName(memory.backends)}`,
     },
     {
       icon: Brain,

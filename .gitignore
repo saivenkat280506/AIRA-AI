@@ -43,5 +43,5 @@ yarn-error.log*
 **/next-env.d.ts
 **/*.tsbuildinfo
 
-# local app state (incident log + fallback memory store)
+# local app state (SQLite database)
 /.data/

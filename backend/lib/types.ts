@@ -20,7 +20,7 @@ export interface Incident {
   errorSignature?: string;
   /** Short summary of the agent's suggestion, stored for the history view. */
   agentSuggestion?: string;
-  /** Computed ranking score of the top candidate that produced the suggestion. */
+  /** Ranking score of the candidate the suggestion was grounded in. */
   matchScore?: number;
   /** Whether the user submitted feedback for this incident. */
   feedbackSubmitted?: boolean;
@@ -28,7 +28,12 @@ export interface Incident {
   feedbackAt?: string;
   /** Which memory mode produced the stored suggestion ("with" | "without"). */
   memoryMode?: "with" | "without";
-  /** recordId of the ranked candidate whose steps were suggested (the rated fix). */
+  /** Full steps of the with-memory suggestion (the ones the user rates). */
+  suggestedSteps?: string[];
+  /**
+   * recordId of the successful past record those steps came from. Absent when
+   * nothing proven was recalled, i.e. the suggestion is only generic triage.
+   */
   chosenRecordId?: string;
   /** Resolution-approach label of the chosen candidate — carried onto the live retain. */
   chosenApproach?: string;
@@ -41,7 +46,7 @@ export type BackendName = "hindsight" | "fallback" | "groq";
 export interface RecalledFact {
   factId: string;
   text: string;
-  /** Semantic similarity in 0..1 (Hindsight `scores.semantic` / reranker, or local overlap). */
+  /** Similarity in 0..1 (Hindsight `scores.semantic` / reranker, or local word overlap). */
   similarity: number;
   /** Metadata persisted at retain() time (string-valued). */
   metadata: Record<string, string>;
@@ -77,7 +82,7 @@ export interface MemoryExperience {
 /** A past incident scored by the in-application ranking formula. */
 export interface RankedCandidate {
   experience: MemoryExperience;
-  /** (a) semantic similarity from Hindsight, normalized to 0..1 */
+  /** (a) similarity from the memory backend, 0..1: semantic (Hindsight) or word overlap (local) */
   semanticScore: number;
   /**
    * (b) outcome-aware success: this record's own outcome blended with the

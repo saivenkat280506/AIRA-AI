@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Clock, Fingerprint, LoaderCircle, Terminal } from "lucide-react";
 import { AgentSuggestion } from "@/components/AgentSuggestion";
+import { generatorName, memoryName, useBackendStatus } from "@/components/BackendStatus";
 import { EmptyState } from "@/components/EmptyState";
 import { FeedbackPanel } from "@/components/FeedbackPanel";
 import { useLearnedToday } from "@/components/LearnedToday";
@@ -44,7 +45,7 @@ export function IncidentDetail({ id }: { id: string }) {
   const [mobileMode, setMobileMode] = useState<"with" | "without">("with");
 
   // Pre-feedback ranked list, kept for the after-feedback diff (no second
-  // Hindsight round-trip needed for the "before" side).
+  // recall needed for the "before" side).
   const preFeedback = useRef<RankedCandidate[] | null>(null);
 
   const [feedback, setFeedback] = useState<FeedbackResponse | null>(null);
@@ -52,6 +53,9 @@ export function IncidentDetail({ id }: { id: string }) {
   const [shiftStatus, setShiftStatus] = useState<RankingShiftStatus | null>(null);
 
   const { bump } = useLearnedToday();
+  // What actually answered beats what is configured (a Groq call may have failed).
+  const configured = useBackendStatus();
+  const status = withRes?.backends ?? configured;
   const autoStarted = useRef(false);
 
   useEffect(() => {
@@ -86,15 +90,13 @@ export function IncidentDetail({ id }: { id: string }) {
         const res = await fetch("/api/suggest", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ incidentId: id, useMemory: memory, incident }),
+          body: JSON.stringify({ incidentId: id, useMemory: memory }),
         });
         const data = (await res.json()) as SuggestResponse & { error?: string };
         if (!res.ok) throw new Error(data.error ?? "Suggestion failed");
         if (memory) {
           setWithRes(data);
-          if (data.candidates && data.candidates.length > 0) {
-            preFeedback.current = data.candidates;
-          }
+          preFeedback.current = data.candidates;
         } else {
           setWithoutRes(data);
         }
@@ -112,7 +114,7 @@ export function IncidentDetail({ id }: { id: string }) {
         else setLoadingWithout(false);
       }
     },
-    [id, incident],
+    [id],
   );
 
   // Both answers start automatically, in parallel, once the incident loads.
@@ -135,11 +137,9 @@ export function IncidentDetail({ id }: { id: string }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           incidentId: id,
-          incident,
           success,
           rootCause: fields.rootCause?.trim() || undefined,
           timeToResolve: fields.timeToResolve?.trim() || undefined,
-          resolutionSteps: withRes?.suggestion.steps,
         }),
       });
       const data = (await res.json()) as FeedbackResponse & { error?: string };
@@ -153,14 +153,16 @@ export function IncidentDetail({ id }: { id: string }) {
         variant: data.retained ? "success" : "destructive",
         title: data.retained
           ? success
-            ? "Learned — fix retained in memory"
+            ? data.incident.resolutionSteps?.length
+              ? "Learned — fix retained in memory"
+              : "Outcome retained — no proven steps to store"
             : "Learned — failure retained in memory"
           : "Feedback saved, memory write failed",
         description: data.retained
           ? stats
             ? `${stats.signature}: ${stats.successes}/${stats.attempts} successful (rate ${stats.rate.toFixed(2)})`
             : "The next similar incident will be answered from this experience."
-          : (data.memoryError ?? "Hindsight was unreachable."),
+          : (data.memoryError ?? `${memoryName(data.backends)} was unreachable.`),
       });
 
       // The live counter ticks while the judge is still looking at this screen.
@@ -168,20 +170,20 @@ export function IncidentDetail({ id }: { id: string }) {
 
       // Ranking-shift reveal: re-run recall() and diff against the snapshot
       // the user was just shown.
+      // Skipped when nothing proven was suggested: no rated fix can have moved.
       const before = preFeedback.current;
-      if (data.retained && before && before.length > 0) {
+      if (data.retained && before && data.incident.chosenRecordId) {
         setShiftStatus({ kind: "loading" });
         try {
           const rerankRes = await fetch("/api/rerank", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ incidentId: id, incident: data.incident }),
+            body: JSON.stringify({ incidentId: id }),
           });
           const rerank = (await rerankRes.json()) as RerankResponse & { error?: string };
           if (!rerankRes.ok) throw new Error(rerank.error ?? "Re-ranking failed");
 
           const shift = computeRankingShift(before, rerank.candidates, {
-            incidentSignature: data.incident.errorSignature,
             liveRecordId: `live-${id}`,
             chosenRecordId: data.incident.chosenRecordId,
           });
@@ -191,7 +193,7 @@ export function IncidentDetail({ id }: { id: string }) {
               : {
                   kind: "error",
                   message:
-                    "The fresh recall returned no matching candidates for this signature yet.",
+                    "The rated fix is not part of the ranking that was shown.",
                 },
           );
         } catch (err) {
@@ -200,7 +202,7 @@ export function IncidentDetail({ id }: { id: string }) {
             message:
               err instanceof Error
                 ? err.message
-                : "Could not recompute the ranking from Hindsight.",
+                : "Could not recompute the ranking.",
           });
         }
       }
@@ -290,13 +292,14 @@ export function IncidentDetail({ id }: { id: string }) {
           <MemoryToggle
             value={mobileMode === "with"}
             onChange={(m) => setMobileMode(m ? "with" : "without")}
+            status={status}
             disabled={anyLoading}
           />
         </div>
         <p className="hidden max-w-2xl text-xs leading-relaxed text-muted-foreground lg:block">
-          Same model, same incident — both answers below were generated in parallel;
-          the only difference is whether Hindsight recall() ran and what it handed
-          to Groq.
+          Same generator, same incident — both answers below were produced in parallel;
+          the only difference is whether recall() ran against {memoryName(status)} and what
+          it handed to {generatorName(status)}.
         </p>
         {anyLoading ? (
           <span className="flex items-center gap-2 pb-1 text-xs text-muted-foreground">
@@ -304,7 +307,7 @@ export function IncidentDetail({ id }: { id: string }) {
             {loadingWith && loadingWithout
               ? "Generating both answers in parallel…"
               : loadingWith
-                ? "Recalling from Hindsight…"
+                ? `Recalling from ${memoryName(status)}…`
                 : "Answering without memory…"}
           </span>
         ) : null}
@@ -353,7 +356,9 @@ export function IncidentDetail({ id }: { id: string }) {
       {!loadingWith && !errWith && withRes ? (
         <div className="space-y-4">
           <FeedbackPanel
-            suggestionSteps={withRes.suggestion.steps}
+            retainedSteps={
+              withRes.incident.chosenRecordId ? withRes.suggestion.steps : []
+            }
             feedback={feedback}
             submitting={feedbackSubmitting}
             disabled={feedbackSubmitting}

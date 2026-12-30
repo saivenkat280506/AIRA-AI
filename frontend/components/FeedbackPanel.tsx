@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { CircleCheck, CircleX, LoaderCircle } from "lucide-react";
+import { memoryName } from "@/components/BackendStatus";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,13 +16,14 @@ import type { FeedbackResponse, SignatureStats } from "@backend/types";
  *   "This did not help" → retain(success=false)  [kept so the fix's rate drops]
  */
 export function FeedbackPanel({
-  suggestionSteps,
+  retainedSteps,
   feedback,
   submitting,
   disabled,
   onSubmit,
 }: {
-  suggestionSteps: string[];
+  /** Steps that will be stored with the outcome; empty for generic triage. */
+  retainedSteps: string[];
   feedback: FeedbackResponse | null;
   submitting: boolean;
   disabled: boolean;
@@ -93,11 +95,11 @@ export function FeedbackPanel({
             {submitting ? <LoaderCircle className="size-4 animate-spin" /> : <CircleX className="size-4" />}
             This did not help
           </Button>
-          {suggestionSteps.length > 0 ? (
-            <span className="self-center text-[11px] text-muted-foreground">
-              {suggestionSteps.length} suggested steps will be retained with the outcome
-            </span>
-          ) : null}
+          <span className="self-center text-[11px] text-muted-foreground">
+            {retainedSteps.length > 0
+              ? `${retainedSteps.length} suggested steps will be retained with the outcome`
+              : "The outcome and root cause will be retained; the generic triage steps are not a proven fix, so they will not be"}
+          </span>
         </div>
       </div>
     </div>
@@ -105,7 +107,7 @@ export function FeedbackPanel({
 }
 
 function LearnedCard({ feedback }: { feedback: FeedbackResponse }) {
-  const { incident, retained, stats, memoryError } = feedback;
+  const { incident, retained, stats, memoryError, backends } = feedback;
   const ok = incident.success === true;
 
   return (
@@ -141,7 +143,7 @@ function LearnedCard({ feedback }: { feedback: FeedbackResponse }) {
           {memoryError ? (
             <p className="text-xs text-amber-300/90">
               Memory write failed: {memoryError}. The feedback is stored locally and will not
-              affect ranking until Hindsight is reachable.
+              affect ranking until {memoryName(backends)} accepts it.
             </p>
           ) : null}
 

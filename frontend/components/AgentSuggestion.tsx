@@ -1,6 +1,7 @@
 "use client";
 
 import { AlertTriangle, Ban, Brain, LoaderCircle, RefreshCw, Sparkles } from "lucide-react";
+import { generatorName, memoryName, useBackendStatus } from "@/components/BackendStatus";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,18 +31,21 @@ export function AgentSuggestion({
   onRetry,
   mode,
 }: AgentSuggestionProps) {
+  const status = useBackendStatus();
   const withMemory = mode === "with";
   const TitleIcon = withMemory ? Brain : Ban;
 
   const title = withMemory ? "With memory" : "Without memory";
   const subtitle = loading
     ? withMemory
-      ? "Recalling from Hindsight, ranking in app code, phrasing with Groq…"
-      : "Answering with recall skipped (identical model, identical incident)…"
+      ? `Recalling from ${memoryName(status)}, ranking in app code, writing with ${generatorName(status)}…`
+      : "Answering with recall skipped (same generator, same incident)…"
     : result
       ? withMemory
-        ? `recall + ranking + phrasing finished in ${(result.timings.totalMs / 1000).toFixed(1)}s`
-        : "no recall, no candidates, no citations — general knowledge only"
+        ? result.memoryError
+          ? "recall failed — answered without past incidents"
+          : `recall + ranking + phrasing finished in ${(result.timings.totalMs / 1000).toFixed(1)}s`
+        : "no recall, no candidates, no citations — generic guidance only"
       : "";
 
   return (
@@ -74,7 +78,9 @@ export function AgentSuggestion({
               <Sparkles className="size-3" />
               {result.usedMemory
                 ? `memory on · ${result.candidates.length} recalled`
-                : "memory off"}
+                : result.memoryError
+                  ? "memory unavailable"
+                  : "memory off"}
             </Badge>
             <Badge variant="outline" className="text-[10px] text-muted-foreground">
               {result.backends.llmDetail}
@@ -108,7 +114,11 @@ export function AgentSuggestion({
 
         {!loading && !error && result ? (
           <>
-            <Confidence confidence={result.suggestion.confidence} usedMemory={result.usedMemory} />
+            <Confidence
+              confidence={result.suggestion.confidence}
+              usedMemory={result.usedMemory}
+              memoryFailed={Boolean(result.memoryError)}
+            />
 
             <div className="space-y-2">
               <p className="text-xs font-medium text-muted-foreground">
@@ -137,7 +147,9 @@ export function AgentSuggestion({
 
             <PastIncidents
               candidates={result.candidates}
+              chosenRecordId={result.incident.chosenRecordId}
               memoryDisabled={!result.usedMemory}
+              memoryFailed={Boolean(result.memoryError)}
             />
           </>
         ) : null}
@@ -149,9 +161,11 @@ export function AgentSuggestion({
 function Confidence({
   confidence,
   usedMemory,
+  memoryFailed,
 }: {
   confidence: number;
   usedMemory: boolean;
+  memoryFailed: boolean;
 }) {
   const pct = Math.round(confidence * 100);
   const tone = !usedMemory
@@ -173,7 +187,8 @@ function Confidence({
       </div>
       {!usedMemory ? (
         <p className="text-[11px] text-muted-foreground">
-          Illustrative baseline (not measured) — with memory off there is no team
+          Illustrative baseline (not measured) —{" "}
+          {memoryFailed ? "memory could not be read, so" : "with memory off"} there is no team
           history to ground the answer.
         </p>
       ) : null}

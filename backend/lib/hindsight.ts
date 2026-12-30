@@ -3,7 +3,8 @@ import { env } from "./env";
 import type { RecalledFact } from "./types";
 
 /**
- * Hindsight (by Vectorize) client wrapper — the ONLY memory system in AIRA.
+ * Hindsight (by Vectorize) client wrapper — the memory backend used whenever a
+ * key is configured (without one, see fallback-memory.ts).
  *
  * Responsibilities:
  *   retain()  – persist an incident experience (incident + suggestion + outcome)

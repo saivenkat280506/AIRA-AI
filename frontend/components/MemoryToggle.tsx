@@ -1,20 +1,24 @@
 "use client";
 
 import { Ban, Brain } from "lucide-react";
+import { generatorName, memoryName } from "@/components/BackendStatus";
 import { cn } from "@/lib/utils";
+import type { BackendStatus } from "@backend/types";
 
 /**
  * The single highest-value judging control:
- * same incident + same Groq call, with the Hindsight recall step either
+ * same incident + same generator, with the memory recall step either
  * executed (on) or skipped with empty context (off).
  */
 export function MemoryToggle({
   value,
   onChange,
+  status,
   disabled = false,
 }: {
   value: boolean;
   onChange: (useMemory: boolean) => void;
+  status: BackendStatus | null;
   disabled?: boolean;
 }) {
   const options = [
@@ -51,8 +55,8 @@ export function MemoryToggle({
       </div>
       <p className="text-[11px] leading-relaxed text-muted-foreground">
         {value
-          ? "Hindsight recall() runs, past incidents are scored in app code, and Groq phrases a grounded suggestion."
-          : "Recall is skipped and Groq receives empty context — identical model, identical incident."}
+          ? `recall() runs against ${memoryName(status)}, past incidents are scored in app code, and ${generatorName(status)} writes the suggestion from them.`
+          : `Recall is skipped and ${generatorName(status)} gets no past incidents — same generator, same incident.`}
       </p>
     </div>
   );

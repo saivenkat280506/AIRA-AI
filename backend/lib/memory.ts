@@ -14,7 +14,12 @@ import {
   fallbackRecall,
   fallbackRetain,
 } from "./fallback-memory";
-import { buildExperienceRecord, parseStructuredText, type ExperienceInput } from "./records";
+import {
+  buildExperienceRecord,
+  parseStructuredText,
+  splitSteps,
+  type ExperienceInput,
+} from "./records";
 import { rankCandidates, successRate } from "./scoring";
 import type {
   MemoryExperience,
@@ -25,7 +30,7 @@ import type {
 
 /**
  * Memory orchestration: backend selection, recall parsing, and the
- * application-side ranking pipeline (semantic + success rate + recency).
+ * application-side ranking pipeline (similarity + success rate + recency).
  *
  * Nothing here calls the LLM — Groq only ever phrases the final suggestion
  * from candidates that are already ranked.
@@ -55,7 +60,8 @@ const HINDSIGHT_SEED_MARKER = path.join(process.cwd(), ".data", "hindsight-seede
  */
 export function getMemoryBackend(): MemoryBackendHandle {
   const pref = env.memoryPreference;
-  const useHindsight = pref === "hindsight" || (pref === "auto" && env.hindsightConfigured);
+  const useHindsight =
+    !env.demoFallback && (pref === "hindsight" || (pref === "auto" && env.hindsightConfigured));
 
   if (useHindsight) {
     return {
@@ -80,7 +86,7 @@ export function getMemoryBackend(): MemoryBackendHandle {
 
   return {
     name: "fallback",
-    detail: "Local fallback memory · bundled seed corpus",
+    detail: "Local fallback memory (SQLite, word overlap)",
     retain: fallbackRetain,
     recall: fallbackRecall,
     count: fallbackCount,
@@ -128,12 +134,6 @@ export function computeErrorSignature(service: string, error: string): string {
 
   const tail = tokens.slice(0, 8).join("-") || "unknown";
   return `${svc || "unknown"}:${tail}`;
-}
-
-function splitSteps(raw: string | undefined): string[] | undefined {
-  if (!raw) return undefined;
-  const steps = raw.split(" | ").map((s) => s.trim()).filter(Boolean);
-  return steps.length > 0 ? steps : undefined;
 }
 
 /** Reconstruct a past incident from one recalled fact (metadata or text lines). */

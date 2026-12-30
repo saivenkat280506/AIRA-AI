@@ -2,12 +2,11 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
 import { Activity, Brain, LayoutDashboard, Sparkles } from "lucide-react";
+import { useBackendStatus } from "@/components/BackendStatus";
 import { CountUp } from "@/components/CountUp";
 import { useLearnedToday } from "@/components/LearnedToday";
 import { cn } from "@/lib/utils";
-import type { BackendStatus } from "@backend/types";
 
 const NAV = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -17,21 +16,8 @@ const NAV = [
 /** Sticky top bar: brand, nav, live backend status (honesty during demos). */
 export function SiteHeader() {
   const pathname = usePathname();
-  const [status, setStatus] = useState<BackendStatus | null>(null);
+  const status = useBackendStatus();
   const { count: learnedToday } = useLearnedToday();
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/memory")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (!cancelled && d?.backends) setStatus(d.backends as BackendStatus);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const memoryLive = status?.memory === "hindsight";
   const degraded = status?.degraded ?? false;
